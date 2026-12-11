@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +20,11 @@ namespace CeviriUygulamasi
         private readonly ToolTip ipucu = new ToolTip();
         private readonly ContextMenuStrip dilMenusu = new ContextMenuStrip();
         private readonly List<CipButon> hizliDilCipleri = new List<CipButon>();
+        private static readonly Color FavoriRengi = Color.FromArgb(234, 163, 0);
+
         private readonly CeviriServisi ceviriServisi = new CeviriServisi();
+        private readonly GecmisDeposu gecmis = new GecmisDeposu();
+        private GecmisKaydi aktifKayit;
         private readonly System.Windows.Forms.Timer yazmaZamanlayici = new System.Windows.Forms.Timer();
         private CancellationTokenSource ceviriIptali;
         private Dil kaynakDil;
@@ -47,6 +52,29 @@ namespace CeviriUygulamasi
             yazmaZamanlayici.Tick += YazmaZamanlayici_Tick;
             NetworkChange.NetworkAvailabilityChanged += Ag_DurumDegisti;
             FormClosed += AnaForm_FormClosed;
+            Shown += AnaForm_Shown;
+
+            btnFavori.Click += BtnFavori_Click;
+            gecmis.Degisti += (s, e) => GecmisiListele();
+            kutuGecmisAra.MetinDegisti += (s, e) => GecmisiListele();
+            chkFavoriler.CheckedChanged += (s, e) => GecmisiListele();
+            lstGecmis.SelectedIndexChanged += LstGecmis_SelectedIndexChanged;
+            lstGecmis.DoubleClick += BtnDetayAc_Click;
+            lstGecmis.KeyDown += LstGecmis_KeyDown;
+            btnDetayAc.Click += BtnDetayAc_Click;
+            btnDetayFavori.Click += BtnDetayFavori_Click;
+            btnDetaySil.Click += BtnDetaySil_Click;
+            btnGecmisTemizle.Click += BtnGecmisTemizle_Click;
+            btnDisaAktar.Click += BtnDisaAktar_Click;
+        }
+
+        private void AnaForm_Shown(object sender, EventArgs e)
+        {
+            GecmisiListele();
+            if (gecmis.Uyari != null)
+            {
+                MessageBox.Show(gecmis.Uyari, "Geçmiş", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -100,6 +128,7 @@ namespace CeviriUygulamasi
             ipucu.SetToolTip(btnKopyala, "Çeviriyi kopyala");
             ipucu.SetToolTip(btnHedefDinle, "Çeviriyi sesli oku");
             ipucu.SetToolTip(btnFavori, "Favorilere ekle");
+            ipucu.SetToolTip(btnDetayAc, "Çeviri sayfasında aç (Enter)");
             ipucu.SetToolTip(btnDetayFavori, "Favori");
             ipucu.SetToolTip(btnDetayDinle, "Çeviriyi sesli oku");
             ipucu.SetToolTip(btnDetaySil, "Kaydı sil");
@@ -292,6 +321,8 @@ namespace CeviriUygulamasi
             if (txtKaynak.Text.Trim().Length == 0)
             {
                 ceviriIptali?.Cancel();
+                aktifKayit = null;
+                FavoriButonunuGuncelle();
                 txtHedef.Clear();
                 lblKalite.Text = "";
                 ipucu.SetToolTip(lblKalite, null);
@@ -374,6 +405,8 @@ namespace CeviriUygulamasi
                     ? sonuc.ParcaSayisi + " parçada çevrildi · eşleşme %" + Math.Round(sonuc.Kalite * 100)
                     : "Eşleşme oranı %" + Math.Round(sonuc.Kalite * 100);
                 OnerileriGoster(sonuc.Oneriler);
+                aktifKayit = gecmis.Ekle(kaynak.Kod, hedef.Kod, metin, sonuc.Metin);
+                FavoriButonunuGuncelle();
                 KullanimSayaci.Ekle(metin.Length);
                 KullanimiGoster();
                 BaglantiDurumunuGoster(true);
@@ -467,9 +500,221 @@ namespace CeviriUygulamasi
         {
             CeviriOnerisi oneri = (CeviriOnerisi)((CipButon)sender).Tag;
             txtHedef.Text = oneri.Metin;
+            gecmis.CeviriyiGuncelle(aktifKayit, oneri.Metin);
             lblKalite.ForeColor = Tema.MetinSoluk;
             lblKalite.Text = "Seçilen öneri · eşleşme %" + Math.Round(oneri.Kalite * 100);
             DurumYaz("Öneri seçildi.");
+        }
+
+        private void BtnFavori_Click(object sender, EventArgs e)
+        {
+            if (!gecmis.IcindeMi(aktifKayit))
+            {
+                DurumYaz("Favorilere eklemek için önce bir çeviri yapın.");
+                return;
+            }
+            gecmis.FavoriDegistir(aktifKayit);
+            FavoriButonunuGuncelle();
+            DurumYaz(aktifKayit.Favori ? "Çeviri favorilere eklendi." : "Çeviri favorilerden çıkarıldı.");
+        }
+
+        private void FavoriButonunuGuncelle()
+        {
+            bool favori = gecmis.IcindeMi(aktifKayit) && aktifKayit.Favori;
+            FavoriSimgesiniAyarla(btnFavori, favori);
+        }
+
+        private void FavoriSimgesiniAyarla(IkonButon buton, bool favori)
+        {
+            buton.Ikon = favori ? "\uE735" : "\uE734";
+            buton.IkonRengi = favori ? FavoriRengi : Color.Empty;
+            ipucu.SetToolTip(buton, favori ? "Favorilerden çıkar" : "Favorilere ekle");
+        }
+
+        private void GecmisiListele()
+        {
+            GecmisKaydi secili = lstGecmis.SelectedItem as GecmisKaydi;
+            List<GecmisKaydi> liste = gecmis.Ara(kutuGecmisAra.Metin, chkFavoriler.Checked);
+
+            lstGecmis.BeginUpdate();
+            lstGecmis.Items.Clear();
+            foreach (GecmisKaydi kayit in liste)
+            {
+                lstGecmis.Items.Add(kayit);
+            }
+            if (secili != null && liste.Contains(secili))
+            {
+                lstGecmis.SelectedItem = secili;
+            }
+            lstGecmis.EndUpdate();
+
+            bool filtreVar = kutuGecmisAra.Metin.Trim().Length > 0 || chkFavoriler.Checked;
+            lblGecmisSayi.Text = filtreVar ? liste.Count + " / " + gecmis.Sayi + " kayıt" : gecmis.Sayi + " kayıt";
+            lblGecmisBos.Visible = liste.Count == 0;
+            lblGecmisBos.Text = gecmis.Sayi == 0
+                ? "Henüz çeviri yok. Yaptığınız çeviriler burada listelenecek."
+                : "Aramaya uyan kayıt bulunamadı.";
+            btnDisaAktar.Enabled = liste.Count > 0;
+            btnGecmisTemizle.Enabled = gecmis.Sayi > 0;
+            DetayGoster(lstGecmis.SelectedItem as GecmisKaydi);
+            FavoriButonunuGuncelle();
+        }
+
+        private void LstGecmis_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            DetayGoster(lstGecmis.SelectedItem as GecmisKaydi);
+        }
+
+        private void DetayGoster(GecmisKaydi kayit)
+        {
+            bool var = kayit != null;
+            btnDetayAc.Enabled = var;
+            btnDetayFavori.Enabled = var;
+            btnDetaySil.Enabled = var;
+            if (!var)
+            {
+                lblDetayDiller.Text = "Bir kayıt seçin";
+                lblDetayTarih.Text = "";
+                txtDetayKaynak.Clear();
+                txtDetayHedef.Clear();
+                FavoriSimgesiniAyarla(btnDetayFavori, false);
+                return;
+            }
+
+            Dil kaynak = DilListesi.Bul(kayit.KaynakDil);
+            Dil hedef = DilListesi.Bul(kayit.HedefDil);
+            lblDetayDiller.Text = (kaynak != null ? kaynak.Ad : kayit.KaynakDil) + " → " + (hedef != null ? hedef.Ad : kayit.HedefDil);
+            lblDetayTarih.Text = kayit.Tarih.ToString("dd MMMM yyyy, HH:mm");
+            txtDetayKaynak.Text = kayit.KaynakMetin;
+            txtDetayHedef.Text = kayit.CeviriMetni;
+            FavoriSimgesiniAyarla(btnDetayFavori, kayit.Favori);
+        }
+
+        private void LstGecmis_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Delete && lstGecmis.SelectedItem != null)
+            {
+                BtnDetaySil_Click(sender, EventArgs.Empty);
+            }
+            else if (e.KeyCode == Keys.Enter && lstGecmis.SelectedItem != null)
+            {
+                BtnDetayAc_Click(sender, EventArgs.Empty);
+            }
+        }
+
+        private void BtnDetayAc_Click(object sender, EventArgs e)
+        {
+            GecmisKaydi kayit = lstGecmis.SelectedItem as GecmisKaydi;
+            if (kayit == null)
+            {
+                return;
+            }
+
+            ceviriIptali?.Cancel();
+            yazmaZamanlayici.Stop();
+            Dil kaynak = DilListesi.Bul(kayit.KaynakDil);
+            Dil hedef = DilListesi.Bul(kayit.HedefDil);
+            if (kaynak != null && hedef != null)
+            {
+                kaynakDil = kaynak;
+                hedefDil = hedef;
+                DilleriGoster();
+            }
+
+            txtKaynak.Text = kayit.KaynakMetin.Length > EnFazlaKarakter ? kayit.KaynakMetin.Substring(0, EnFazlaKarakter) : kayit.KaynakMetin;
+            yazmaZamanlayici.Stop();
+            txtHedef.Text = kayit.CeviriMetni;
+            aktifKayit = kayit;
+            FavoriButonunuGuncelle();
+            OnerileriGoster(null);
+            ipucu.SetToolTip(lblKalite, null);
+            lblKalite.ForeColor = Tema.MetinSoluk;
+            lblKalite.Text = "Geçmişten açıldı · " + kayit.Tarih.ToString("dd.MM.yyyy HH:mm");
+            SayfaGoster(navCeviri);
+            DurumYaz("Geçmişteki çeviri açıldı.");
+        }
+
+        private void BtnDetayFavori_Click(object sender, EventArgs e)
+        {
+            GecmisKaydi kayit = lstGecmis.SelectedItem as GecmisKaydi;
+            if (kayit != null)
+            {
+                gecmis.FavoriDegistir(kayit);
+                DurumYaz(kayit.Favori ? "Favorilere eklendi." : "Favorilerden çıkarıldı.");
+            }
+        }
+
+        private void BtnDetaySil_Click(object sender, EventArgs e)
+        {
+            GecmisKaydi kayit = lstGecmis.SelectedItem as GecmisKaydi;
+            if (kayit == null)
+            {
+                return;
+            }
+
+            int sira = lstGecmis.SelectedIndex;
+            gecmis.Sil(kayit);
+            if (lstGecmis.Items.Count > 0)
+            {
+                lstGecmis.SelectedIndex = Math.Min(sira, lstGecmis.Items.Count - 1);
+            }
+            DurumYaz("Kayıt silindi.");
+        }
+
+        private void BtnGecmisTemizle_Click(object sender, EventArgs e)
+        {
+            DialogResult cevap = MessageBox.Show("Favoriler dahil " + gecmis.Sayi + " kaydın hepsi silinsin mi? Bu işlem geri alınamaz.",
+                "Geçmişi Sil", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (cevap == DialogResult.Yes)
+            {
+                gecmis.Temizle();
+                aktifKayit = null;
+                FavoriButonunuGuncelle();
+                DurumYaz("Geçmiş temizlendi.");
+            }
+        }
+
+        private void BtnDisaAktar_Click(object sender, EventArgs e)
+        {
+            List<GecmisKaydi> liste = lstGecmis.Items.Cast<GecmisKaydi>().ToList();
+            if (liste.Count == 0)
+            {
+                return;
+            }
+
+            dlgKaydet.Title = "Geçmişi kaydet";
+            dlgKaydet.Filter = "Metin dosyası (*.txt)|*.txt|CSV dosyası, Excel (*.csv)|*.csv|JSON dosyası (*.json)|*.json";
+            dlgKaydet.FilterIndex = 1;
+            dlgKaydet.FileName = "ceviri_gecmisi_" + DateTime.Now.ToString("yyyy-MM-dd");
+            dlgKaydet.OverwritePrompt = true;
+            string sonKlasor = AyarDeposu.Oku("KayitKlasoru");
+            if (!string.IsNullOrEmpty(sonKlasor) && System.IO.Directory.Exists(sonKlasor))
+            {
+                dlgKaydet.InitialDirectory = sonKlasor;
+            }
+            if (dlgKaydet.ShowDialog() != DialogResult.OK)
+            {
+                return;
+            }
+
+            DisaAktarmaBicimi bicim = dlgKaydet.FilterIndex == 2 ? DisaAktarmaBicimi.Csv
+                : dlgKaydet.FilterIndex == 3 ? DisaAktarmaBicimi.Json : DisaAktarmaBicimi.Metin;
+            try
+            {
+                GecmisDisaAktarici.Kaydet(dlgKaydet.FileName, liste, bicim);
+                AyarDeposu.Kaydet("KayitKlasoru", System.IO.Path.GetDirectoryName(dlgKaydet.FileName));
+                DurumYaz(liste.Count + " kayıt kaydedildi.");
+                DialogResult ac = MessageBox.Show(liste.Count + " kayıt kaydedildi:\n" + dlgKaydet.FileName + "\n\nDosya şimdi açılsın mı?",
+                    "Kaydedildi", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (ac == DialogResult.Yes)
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dlgKaydet.FileName) { UseShellExecute = true });
+                }
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show("Dosya kaydedilemedi ya da açılamadı:\n\n" + ex.Message, "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void Ag_DurumDegisti(object sender, NetworkAvailabilityEventArgs e)
