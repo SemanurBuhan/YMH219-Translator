@@ -24,6 +24,10 @@ namespace CeviriUygulamasi
 
         private readonly CeviriServisi ceviriServisi = new CeviriServisi();
         private readonly GecmisDeposu gecmis = new GecmisDeposu();
+        private readonly SozlukServisi sozlukServisi = new SozlukServisi();
+        private readonly SesliOkuyucu okuyucu = new SesliOkuyucu();
+        private CancellationTokenSource sozlukIptali;
+        private SozlukSonucu sonSozlukSonucu;
         private GecmisKaydi aktifKayit;
         private readonly System.Windows.Forms.Timer yazmaZamanlayici = new System.Windows.Forms.Timer();
         private CancellationTokenSource ceviriIptali;
@@ -66,6 +70,16 @@ namespace CeviriUygulamasi
             btnDetaySil.Click += BtnDetaySil_Click;
             btnGecmisTemizle.Click += BtnGecmisTemizle_Click;
             btnDisaAktar.Click += BtnDisaAktar_Click;
+
+            okuyucu.OkumaBitti += Okuyucu_OkumaBitti;
+            btnKaynakDinle.Click += (s, e) => SesliOku(btnKaynakDinle, txtKaynak.Text, kaynakDil);
+            btnHedefDinle.Click += (s, e) => SesliOku(btnHedefDinle, txtHedef.Text, hedefDil);
+            btnDetayDinle.Click += BtnDetayDinle_Click;
+            btnKelimeDinle.Click += (s, e) => SesliOku(btnKelimeDinle, sonSozlukSonucu?.Kelime, DilListesi.Bul("en"));
+
+            btnAra.Click += (s, e) => _ = SozlukteAraAsync(kutuKelime.Metin);
+            kutuKelime.AramaIstendi += (s, e) => _ = SozlukteAraAsync(kutuKelime.Metin);
+            cmbSozlukDil.SelectedIndexChanged += CmbSozlukDil_SelectedIndexChanged;
         }
 
         private void AnaForm_Shown(object sender, EventArgs e)
@@ -110,6 +124,7 @@ namespace CeviriUygulamasi
             lblGecmisBos.BringToFront();
 
             HizliDilleriOlustur();
+            SozlukDilleriniDoldur();
             IpuclariniAyarla();
             KaynakDiliSec(DilListesi.Bul(AyarDeposu.Oku("KaynakDil") ?? "en") ?? DilListesi.Bul("en"));
             HedefDiliSec(DilListesi.Bul(AyarDeposu.Oku("HedefDil") ?? "tr") ?? DilListesi.Bul("tr"));
@@ -129,6 +144,7 @@ namespace CeviriUygulamasi
             ipucu.SetToolTip(btnHedefDinle, "Çeviriyi sesli oku");
             ipucu.SetToolTip(btnFavori, "Favorilere ekle");
             ipucu.SetToolTip(btnDetayAc, "Çeviri sayfasında aç (Enter)");
+            ipucu.SetToolTip(cmbSozlukDil, "Kelimenin hangi dile çevrileceğini seçin");
             ipucu.SetToolTip(btnDetayFavori, "Favori");
             ipucu.SetToolTip(btnDetayDinle, "Çeviriyi sesli oku");
             ipucu.SetToolTip(btnDetaySil, "Kaydı sil");
@@ -571,6 +587,7 @@ namespace CeviriUygulamasi
             btnDetayAc.Enabled = var;
             btnDetayFavori.Enabled = var;
             btnDetaySil.Enabled = var;
+            btnDetayDinle.Enabled = var;
             if (!var)
             {
                 lblDetayDiller.Text = "Bir kayıt seçin";
@@ -746,6 +763,317 @@ namespace CeviriUygulamasi
         {
             NetworkChange.NetworkAvailabilityChanged -= Ag_DurumDegisti;
             ceviriIptali?.Cancel();
+            sozlukIptali?.Cancel();
+            okuyucu.Dispose();
+        }
+
+        private void SesliOku(Control buton, string metin, Dil dil)
+        {
+            if (okuyucu.Okuyor && okuyucu.Sahip == buton)
+            {
+                okuyucu.Durdur();
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(metin) || dil == null)
+            {
+                DurumYaz("Sesli okunacak bir metin yok.");
+                return;
+            }
+
+            try
+            {
+                okuyucu.Oku(metin, dil, buton);
+                OkumaButonlariniGuncelle();
+                DurumYaz(dil.Ad + " metin sesli okunuyor...");
+            }
+            catch (InvalidOperationException ex)
+            {
+                DurumYaz("Sesli okuma yapılamadı.");
+                MessageBox.Show(ex.Message, "Sesli Okuma", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        private void BtnDetayDinle_Click(object sender, EventArgs e)
+        {
+            GecmisKaydi kayit = lstGecmis.SelectedItem as GecmisKaydi;
+            if (kayit != null)
+            {
+                SesliOku(btnDetayDinle, kayit.CeviriMetni, DilListesi.Bul(kayit.HedefDil));
+            }
+        }
+
+        private void Okuyucu_OkumaBitti(object sender, EventArgs e)
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+            if (InvokeRequired)
+            {
+                BeginInvoke((Action)(() => Okuyucu_OkumaBitti(sender, e)));
+                return;
+            }
+            OkumaButonlariniGuncelle();
+            DurumYaz("Sesli okuma bitti.");
+        }
+
+        private void OkumaButonlariniGuncelle()
+        {
+            foreach (IkonButon buton in new[] { btnKaynakDinle, btnHedefDinle, btnDetayDinle })
+            {
+                bool okuyor = okuyucu.Okuyor && okuyucu.Sahip == buton;
+                buton.Ikon = okuyor ? "\uE71A" : "\uE767";
+                buton.IkonRengi = okuyor ? Tema.Vurgu : Color.Empty;
+                ipucu.SetToolTip(buton, okuyor ? "Okumayı durdur" : buton == btnKaynakDinle ? "Metni sesli oku" : "Çeviriyi sesli oku");
+            }
+            bool kelimeOkunuyor = okuyucu.Okuyor && okuyucu.Sahip == btnKelimeDinle;
+            btnKelimeDinle.Text = kelimeOkunuyor ? "Durdur" : "Dinle";
+            btnKelimeDinle.Ikon = kelimeOkunuyor ? "\uE71A" : "\uE767";
+        }
+
+        private void SozlukDilleriniDoldur()
+        {
+            cmbSozlukDil.Items.Clear();
+            foreach (Dil dil in DilListesi.Tumu)
+            {
+                if (dil.Kod != "en")
+                {
+                    cmbSozlukDil.Items.Add(dil);
+                }
+            }
+            Dil kayitli = DilListesi.Bul(AyarDeposu.Oku("SozlukDili") ?? "tr");
+            cmbSozlukDil.SelectedItem = kayitli != null && kayitli.Kod != "en" ? kayitli : DilListesi.Bul("tr");
+        }
+
+        private async Task SozlukteAraAsync(string kelime)
+        {
+            kelime = (kelime ?? "").Trim();
+            if (kelime.Length == 0)
+            {
+                DurumYaz("Aramak için bir kelime yazın.");
+                kutuKelime.Odaklan();
+                return;
+            }
+            if (!SozlukServisi.KelimeGecerliMi(kelime))
+            {
+                MessageBox.Show("Sözlükte aramak için İngilizce harflerden oluşan tek bir kelime yazın (en fazla 40 harf).\n\nÖrnek: light, apple, run",
+                    "Geçersiz Kelime", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                kutuKelime.Odaklan();
+                return;
+            }
+
+            sozlukIptali?.Cancel();
+            CancellationTokenSource iptal = new CancellationTokenSource();
+            sozlukIptali = iptal;
+            btnAra.Enabled = false;
+            AnlamlariTemizle();
+            lblAnlamBos.Text = "\"" + kelime + "\" aranıyor...";
+            lblAnlamBos.Visible = true;
+            DurumYaz("Sözlükte aranıyor: " + kelime);
+
+            try
+            {
+                SozlukSonucu sonuc = await sozlukServisi.AraAsync(kelime, iptal.Token);
+                if (iptal.IsCancellationRequested)
+                {
+                    return;
+                }
+                SozlukSonucunuGoster(sonuc);
+                await KelimeCevirisiniGosterAsync(sonuc.Kelime, iptal.Token);
+            }
+            catch (OperationCanceledException) when (iptal.IsCancellationRequested)
+            {
+            }
+            catch (CeviriHatasi ex)
+            {
+                KelimeKartiniSifirla();
+                lblAnlamBos.Text = "⚠ " + ex.Message;
+                lblAnlamBos.Visible = true;
+                DurumYaz(ex.Message);
+                if (ex.Tur == CeviriHataTuru.BaglantiYok)
+                {
+                    BaglantiDurumunuGoster(false);
+                }
+                MessageBox.Show(ex.Message, ex.Baslik, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (sozlukIptali == iptal)
+                {
+                    sozlukIptali = null;
+                    btnAra.Enabled = true;
+                }
+                iptal.Dispose();
+            }
+        }
+
+        private void SozlukSonucunuGoster(SozlukSonucu sonuc)
+        {
+            sonSozlukSonucu = sonuc;
+            lblKelime.Text = sonuc.Kelime;
+            lblOkunus.Text = sonuc.Okunus.Length > 0 ? sonuc.Okunus : "Okunuş bilgisi yok";
+            btnKelimeDinle.Enabled = true;
+            EsAnlamlilariGoster(sonuc.EsAnlamlilar);
+
+            if (!sonuc.Bulundu)
+            {
+                lblAnlamBos.Text = "\"" + sonuc.Kelime + "\" için sözlükte bir anlam bulunamadı. Yazımını kontrol edin ya da başka bir kelime deneyin.";
+                lblAnlamBos.Visible = true;
+                DurumYaz("Kelime sözlükte bulunamadı.");
+                return;
+            }
+
+            lblAnlamBos.Visible = false;
+            int genislik = flowAnlamlar.ClientSize.Width - Tema.Olcekle(flowAnlamlar, 28);
+            flowAnlamlar.SuspendLayout();
+            foreach (KelimeAnlami anlam in sonuc.Anlamlar)
+            {
+                Label tur = new Label();
+                tur.AutoSize = true;
+                tur.Font = new Font("Segoe UI Semibold", 10.5f);
+                tur.ForeColor = Tema.Vurgu;
+                tur.Margin = new Padding(0, flowAnlamlar.Controls.Count == 0 ? 0 : 12, 0, 4);
+                tur.Text = anlam.TurkceTur + "  ·  " + anlam.Tur;
+                flowAnlamlar.Controls.Add(tur);
+
+                int sira = 1;
+                foreach (KelimeTanimi tanim in anlam.Tanimlar)
+                {
+                    Label metin = new Label();
+                    metin.AutoSize = true;
+                    metin.MaximumSize = new Size(genislik, 0);
+                    metin.Font = new Font("Segoe UI", 10f);
+                    metin.ForeColor = Tema.MetinBirincil;
+                    metin.Margin = new Padding(Tema.Olcekle(flowAnlamlar, 8), 2, 0, 2);
+                    metin.Text = sira + ". " + tanim.Metin;
+                    flowAnlamlar.Controls.Add(metin);
+
+                    if (tanim.Ornek.Length > 0)
+                    {
+                        Label ornek = new Label();
+                        ornek.AutoSize = true;
+                        ornek.MaximumSize = new Size(genislik - Tema.Olcekle(flowAnlamlar, 18), 0);
+                        ornek.Font = new Font("Segoe UI", 9.5f, FontStyle.Italic);
+                        ornek.ForeColor = Tema.MetinSoluk;
+                        ornek.Margin = new Padding(Tema.Olcekle(flowAnlamlar, 26), 0, 0, 4);
+                        ornek.Text = "“" + tanim.Ornek + "”";
+                        flowAnlamlar.Controls.Add(ornek);
+                    }
+                    sira++;
+                }
+            }
+            flowAnlamlar.ResumeLayout();
+            flowAnlamlar.BringToFront();
+            DurumYaz("\"" + sonuc.Kelime + "\" için " + sonuc.Anlamlar.Sum(a => a.Tanimlar.Count) + " anlam bulundu.");
+        }
+
+        private void KelimeKartiniSifirla()
+        {
+            sonSozlukSonucu = null;
+            lblKelime.Text = "Kelime";
+            lblOkunus.Text = "Okunuşu burada görünür";
+            lblTurkcesi.ForeColor = Tema.Vurgu;
+            lblTurkcesi.Text = "-";
+            ipucu.SetToolTip(lblTurkcesi, null);
+            btnKelimeDinle.Enabled = false;
+            EsAnlamlilariGoster(null);
+        }
+
+        private void AnlamlariTemizle()
+        {
+            while (flowAnlamlar.Controls.Count > 0)
+            {
+                Control eski = flowAnlamlar.Controls[0];
+                flowAnlamlar.Controls.RemoveAt(0);
+                eski.Dispose();
+            }
+        }
+
+        private void EsAnlamlilariGoster(List<string> esAnlamlilar)
+        {
+            while (flowEsAnlamlar.Controls.Count > 0)
+            {
+                Control eski = flowEsAnlamlar.Controls[0];
+                flowEsAnlamlar.Controls.RemoveAt(0);
+                eski.Click -= EsAnlamli_Click;
+                eski.Dispose();
+            }
+
+            if (esAnlamlilar == null)
+            {
+                return;
+            }
+            if (esAnlamlilar.Count == 0)
+            {
+                Label yok = new Label();
+                yok.AutoSize = true;
+                yok.Font = new Font("Segoe UI", 9f);
+                yok.ForeColor = Tema.MetinSoluk;
+                yok.Text = "Eş anlamlı bulunamadı.";
+                flowEsAnlamlar.Controls.Add(yok);
+                return;
+            }
+
+            foreach (string kelime in esAnlamlilar)
+            {
+                CipButon cip = new CipButon();
+                cip.Text = kelime;
+                cip.Click += EsAnlamli_Click;
+                ipucu.SetToolTip(cip, "\"" + kelime + "\" kelimesini ara");
+                flowEsAnlamlar.Controls.Add(cip);
+            }
+        }
+
+        private void EsAnlamli_Click(object sender, EventArgs e)
+        {
+            string kelime = ((CipButon)sender).Text;
+            kutuKelime.Metin = kelime;
+            _ = SozlukteAraAsync(kelime);
+        }
+
+        private async Task KelimeCevirisiniGosterAsync(string kelime, CancellationToken iptal)
+        {
+            Dil hedef = cmbSozlukDil.SelectedItem as Dil;
+            if (hedef == null || string.IsNullOrWhiteSpace(kelime))
+            {
+                return;
+            }
+
+            lblTurkcesi.ForeColor = Tema.MetinSoluk;
+            lblTurkcesi.Text = "çevriliyor...";
+            try
+            {
+                CeviriSonucu sonuc = await ceviriServisi.CevirAsync(kelime, "en", hedef.Kod, iptal);
+                if (iptal.IsCancellationRequested)
+                {
+                    return;
+                }
+                lblTurkcesi.ForeColor = Tema.Vurgu;
+                lblTurkcesi.Text = sonuc.Metin;
+                ipucu.SetToolTip(lblTurkcesi, sonuc.Metin);
+                KullanimSayaci.Ekle(kelime.Length);
+                KullanimiGoster();
+            }
+            catch (CeviriHatasi ex)
+            {
+                lblTurkcesi.ForeColor = Tema.Tehlike;
+                lblTurkcesi.Text = "çevrilemedi";
+                ipucu.SetToolTip(lblTurkcesi, ex.Message);
+            }
+        }
+
+        private void CmbSozlukDil_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            Dil dil = cmbSozlukDil.SelectedItem as Dil;
+            if (dil == null)
+            {
+                return;
+            }
+            AyarDeposu.Kaydet("SozlukDili", dil.Kod);
+            if (sonSozlukSonucu != null && sozlukIptali == null)
+            {
+                _ = KelimeCevirisiniGosterAsync(sonSozlukSonucu.Kelime, CancellationToken.None);
+            }
         }
 
         private void KarakterSayaciniGuncelle()
